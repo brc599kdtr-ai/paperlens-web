@@ -14,7 +14,7 @@ const GLOSSARY_KEY = "paperlens-glossary-v1";
 const PANEL_WIDTH_KEY = "paperlens-panel-width-v1";
 const ANNOTATIONS_KEY = "paperlens-annotations-v1";
 const DEFAULT_SCALE = 1.6;
-const APP_BUILD = "v14";
+const APP_BUILD = "v16";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -558,6 +558,10 @@ async function renderPage(pageEntry) {
     pageDiv.prepend(canvas);
 
     const context = canvas.getContext("2d", { alpha: false });
+    context.save();
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.restore();
     await pageEntry.page.render({
       canvasContext: context,
       viewport,
@@ -1053,17 +1057,13 @@ function selectWordAtPoint(x, y) {
   return true;
 }
 
-function beginLongPress(event) {
-  if (event.pointerType !== "touch") return;
-  const textLayer = event.target.closest?.(".textLayer");
-  if (!textLayer) return;
+function startLongPressTimer(point) {
+  clearLongPress();
   state.lastTextLayerPoint = {
-    x: event.clientX,
-    y: event.clientY,
+    x: point.x,
+    y: point.y,
     time: Date.now(),
   };
-  clearLongPress();
-  const point = { x: event.clientX, y: event.clientY };
   longPressState = {
     point,
     timer: setTimeout(() => {
@@ -1072,6 +1072,13 @@ function beginLongPress(event) {
       longPressState = null;
     }, 430),
   };
+}
+
+function beginLongPress(event) {
+  if (event.pointerType !== "touch") return;
+  const textLayer = event.target.closest?.(".textLayer");
+  if (!textLayer) return;
+  startLongPressTimer({ x: event.clientX, y: event.clientY });
 }
 
 function trackLongPress(event) {
@@ -2058,17 +2065,35 @@ function bindEvents() {
     "touchstart",
     (event) => {
       if (!event.target?.closest?.(".textLayer")) return;
-      state.lastTextLayerPoint = {
+      startLongPressTimer({
         x: event.touches?.[0]?.clientX || 0,
         y: event.touches?.[0]?.clientY || 0,
-        time: Date.now(),
-      };
+      });
     },
     { passive: true }
   );
+  document.addEventListener(
+    "touchmove",
+    (event) => {
+      if (!longPressState) return;
+      const touch = event.touches?.[0];
+      if (!touch) return;
+      const dx = touch.clientX - longPressState.point.x;
+      const dy = touch.clientY - longPressState.point.y;
+      if (Math.hypot(dx, dy) > 12) clearLongPress();
+    },
+    { passive: true }
+  );
+  document.addEventListener("touchend", clearLongPress, { passive: true });
   document.addEventListener("pointermove", trackLongPress, { passive: true });
   document.addEventListener("pointerup", clearLongPress, { passive: true });
-  document.addEventListener("pointercancel", clearLongPress, { passive: true });
+  document.addEventListener(
+    "pointercancel",
+    (event) => {
+      if (event.pointerType !== "touch") clearLongPress();
+    },
+    { passive: true }
+  );
   document.addEventListener("contextmenu", (event) => {
     if (event.target.closest?.(".textLayer")) event.preventDefault();
   });
@@ -2140,7 +2165,7 @@ function initialize() {
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker
-      .register(new URL("./sw.js?v=14", import.meta.url), { scope: "./" })
+      .register(new URL("./sw.js?v=16", import.meta.url), { scope: "./" })
       .catch((error) => {
         console.warn("PaperLens offline cache could not be registered", error);
       });

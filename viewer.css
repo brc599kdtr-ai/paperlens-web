@@ -689,6 +689,10 @@ body.pen-mode .ink-canvas {
   pointer-events: auto;
 }
 
+body.pen-mode .overlay-layer {
+  pointer-events: auto;
+}
+
 body.pen-mode .textLayer {
   pointer-events: none;
 }
@@ -699,8 +703,12 @@ body.pen-mode .textLayer {
 }
 
 .annotation-item.highlight {
-  background: rgba(255, 213, 74, 0.42);
+  background: #ffe36d;
+  mix-blend-mode: multiply;
   border-radius: 3px;
+  opacity: 0.46;
+  filter: none;
+  backdrop-filter: none;
 }
 
 .annotation-item.underline {
@@ -1687,12 +1695,18 @@ body.text-mode .pdf-page {
   left: 50%;
   bottom: 26px;
   z-index: 300;
+  width: max-content;
+  max-width: min(680px, calc(100vw - 40px));
   padding: 10px 15px;
   border-radius: 10px;
   color: #f6fbf8;
   background: rgba(25, 37, 31, 0.94);
   box-shadow: 0 14px 32px rgba(17, 28, 22, 0.22);
   font-size: 11px;
+  line-height: 1.55;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
   transform: translateX(-50%);
   animation: toast-in 160ms ease-out;
 }
