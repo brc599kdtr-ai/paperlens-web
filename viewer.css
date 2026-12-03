@@ -415,6 +415,9 @@ textarea:focus-visible {
 }
 
 .doc-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 75;
   flex: 0 0 auto;
   min-height: 40px;
   display: flex;
@@ -422,8 +425,9 @@ textarea:focus-visible {
   gap: 6px;
   padding: 6px 12px;
   overflow-x: auto;
-  background: #f3f0e8;
+  background: rgba(243, 240, 232, 0.96);
   border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(8px);
 }
 
 .doc-tabs[hidden] {

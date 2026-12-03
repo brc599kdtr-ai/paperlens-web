@@ -14,7 +14,7 @@ const GLOSSARY_KEY = "paperlens-glossary-v1";
 const PANEL_WIDTH_KEY = "paperlens-panel-width-v1";
 const ANNOTATIONS_KEY = "paperlens-annotations-v1";
 const DEFAULT_SCALE = 1.6;
-const APP_BUILD = "v16";
+const APP_BUILD = "v17";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -222,6 +222,113 @@ function saveJson(key, value) {
   localStorage.setItem(key, JSON.stringify(value));
 }
 
+const DOCUMENTS_STORE = "paperlens-documents";
+const ACTIVE_DOC_KEY = "paperlens-active-doc";
+
+function openDocumentDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("paperlens-reader", 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(DOCUMENTS_STORE)) {
+        db.createObjectStore(DOCUMENTS_STORE, { keyPath: "id" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function persistDocuments() {
+  if (!state.documents.length) return;
+  try {
+    const db = await openDocumentDb();
+    const transaction = db.transaction(DOCUMENTS_STORE, "readwrite");
+    const store = transaction.objectStore(DOCUMENTS_STORE);
+    for (const doc of state.documents) {
+      store.put({
+        id: doc.id,
+        title: doc.title,
+        data: doc.data || null,
+        url: doc.url || null,
+        updatedAt: Date.now(),
+      });
+    }
+    await new Promise((resolve, reject) => {
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error);
+    });
+    db.close();
+    localStorage.setItem(ACTIVE_DOC_KEY, state.activeDocId || "");
+  } catch (error) {
+    console.warn("Could not persist documents", error);
+  }
+}
+
+async function storedDocuments() {
+  try {
+    const db = await openDocumentDb();
+    const transaction = db.transaction(DOCUMENTS_STORE, "readonly");
+    const store = transaction.objectStore(DOCUMENTS_STORE);
+    const request = store.getAll();
+    const records = await new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result || []);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    return records.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  } catch (error) {
+    console.warn("Could not read stored documents", error);
+    return [];
+  }
+}
+
+async function removeStoredDocument(docId) {
+  try {
+    const db = await openDocumentDb();
+    const transaction = db.transaction(DOCUMENTS_STORE, "readwrite");
+    transaction.objectStore(DOCUMENTS_STORE).delete(docId);
+    await new Promise((resolve, reject) => {
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error);
+    });
+    db.close();
+  } catch (error) {
+    console.warn("Could not remove stored document", error);
+  }
+}
+
+async function restoreDocuments() {
+  const records = await storedDocuments();
+  if (!records.length) return false;
+  elements.emptyState.hidden = true;
+  elements.pdfPages.hidden = false;
+  const activeId = localStorage.getItem(ACTIVE_DOC_KEY);
+  for (const record of records) {
+    const source = record.url ? { url: record.url } : { data: record.data };
+    if (!record.url && !record.data) continue;
+    try {
+      const pdfDoc = await pdfjsLib
+        .getDocument({ ...PDF_OPTIONS, ...source })
+        .promise;
+      state.documents.push({
+        id: record.id,
+        title: record.title || "未命名论文",
+        pdfDoc,
+        pages: [],
+        data: record.data || null,
+        url: record.url || null,
+      });
+    } catch (error) {
+      console.warn("Could not restore document", record.id, error);
+    }
+  }
+  if (!state.documents.length) return false;
+  const next = state.documents.find((doc) => doc.id === activeId) || state.documents[0];
+  await activateDocument(next.id);
+  return true;
+}
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -360,10 +467,14 @@ async function loadPdf(source, fallbackTitle) {
     title: title || "未命名论文",
     pdfDoc,
     pages: [],
+    data: source.data || null,
+    url: source.url || null,
   };
   state.documents.push(doc);
   state.activeDocId = doc.id;
   await activateDocument(doc.id);
+  void persistDocuments();
+  return doc;
 }
 
 function activeDocument() {
@@ -434,6 +545,7 @@ async function activateDocument(docId) {
   const doc = state.documents.find((item) => item.id === docId);
   if (!doc) return;
   state.activeDocId = docId;
+  localStorage.setItem(ACTIVE_DOC_KEY, docId);
   state.pdfDoc = doc.pdfDoc;
   state.selectedText = "";
   state.selectionRange = null;
@@ -482,6 +594,7 @@ async function closeDocument(docId) {
   const index = state.documents.findIndex((doc) => doc.id === docId);
   if (index < 0) return;
   const [removed] = state.documents.splice(index, 1);
+  void removeStoredDocument(removed?.id);
   try {
     await removed?.pdfDoc?.destroy();
   } catch {
@@ -496,6 +609,7 @@ async function closeDocument(docId) {
     elements.emptyState.hidden = false;
     setDocumentTitle("尚未打开 PDF", false);
     renderDocTabs();
+    localStorage.removeItem(ACTIVE_DOC_KEY);
     return;
   }
   if (state.activeDocId === docId) {
@@ -504,6 +618,7 @@ async function closeDocument(docId) {
   } else {
     renderDocTabs();
   }
+  void persistDocuments();
 }
 
 function setupRenderObserver() {
@@ -1236,7 +1351,8 @@ async function runAction(text, action, pageNumber) {
   elements.answerLoading.hidden = false;
   elements.answerContent.hidden = true;
   elements.answerError.hidden = true;
-  elements.answerSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  const panelScroll = $(".panel-scroll", elements.assistantView);
+  panelScroll?.scrollTo({ top: 0, behavior: "smooth" });
 
   try {
     let result;
@@ -1702,7 +1818,8 @@ async function sendFollowup() {
   elements.answerLoading.hidden = false;
   elements.answerContent.hidden = true;
   elements.answerError.hidden = true;
-  elements.answerSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  const panelScroll = $(".panel-scroll", elements.assistantView);
+  panelScroll?.scrollTo({ top: 0, behavior: "smooth" });
 
   try {
     let result;
@@ -2157,15 +2274,19 @@ function initialize() {
   }
 
   const params = new URLSearchParams(location.search);
-  if (params.has("file")) {
-    void openPdfUrl(params.get("file"));
-  } else if (params.has("demo")) {
-    void openSample();
-  }
+  void (async () => {
+    const restored = await restoreDocuments();
+    if (restored) return;
+    if (params.has("file")) {
+      void openPdfUrl(params.get("file"));
+    } else if (params.has("demo")) {
+      void openSample();
+    }
+  })();
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker
-      .register(new URL("./sw.js?v=16", import.meta.url), { scope: "./" })
+      .register(new URL("./sw.js?v=17", import.meta.url), { scope: "./" })
       .catch((error) => {
         console.warn("PaperLens offline cache could not be registered", error);
       });
